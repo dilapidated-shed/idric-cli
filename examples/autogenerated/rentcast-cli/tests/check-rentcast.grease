@@ -1,0 +1,91 @@
+#!/usr/bin/env grease
+set -o errexit
+
+if test "$#" -ne 2; then
+  printf 'usage: check-rentcast.grease ABSOLUTE_RENTCAST ABSOLUTE_FIXTURE_DIRECTORY\n' >&2
+  exit 2
+fi
+
+rentcast_binary=$1
+rentcast_fixtures=$2
+case "$rentcast_binary" in
+  /*) ;;
+  *) exit 2 ;;
+esac
+case "$rentcast_fixtures" in
+  /*) ;;
+  *) exit 2 ;;
+esac
+test -x "$rentcast_binary"
+test -d "$rentcast_fixtures"
+unset RENTCAST_API_KEY
+rentcast_capture=$(mktemp)
+trap --add EXIT { rm -f -- "$rentcast_capture" }
+
+rentcast_endpoint='https://api.rentcast.io/v1/listings/rental/long-term'
+
+expect_output() {
+  rentcast_expected=$1
+  shift
+  rentcast_actual=$("$rentcast_binary" "$@")
+  if test "$rentcast_actual" != "$rentcast_expected"; then
+    printf 'FAIL %s\n' "$*" >&2
+    return 1
+  fi
+  printf 'PASS %s\n' "$*"
+}
+
+expect_failure() {
+  rentcast_expected=$1
+  shift
+  if "$rentcast_binary" "$@" >"$rentcast_capture" 2>/dev/null; then
+    rentcast_code=0
+  else
+    rentcast_code=$?
+  fi
+  if test -s "$rentcast_capture" || test "$rentcast_code" != "$rentcast_expected"; then
+    printf 'FAIL %s\n' "$*" >&2
+    return 1
+  fi
+  printf 'PASS %s\n' "$*"
+}
+
+expect_output "$rentcast_endpoint?zipCode=02139&status=Active&limit=50&offset=0" url zip 02139
+expect_output "$rentcast_endpoint?state=IA&status=Inactive&limit=10&offset=20" url state IA Inactive 10 20
+expect_output "$rentcast_endpoint?city=Sault%20Ste.%20Marie&state=MI&status=Active&limit=500&offset=0&bedrooms=0%3A3" \
+  url city 'Sault Ste. Marie' MI --bedrooms '0:3' Active 500 0
+expect_output "$rentcast_endpoint?address=42%20Rue%20Saint-J%C3%A9r%C3%B4me%2C%20Austin%2C%20TX%2C%2078754" \
+  url address '42 Rue Saint-Jérôme, Austin, TX, 78754'
+expect_output "$rentcast_endpoint?address=42%20Example&radius=0.25&status=Active&limit=50&offset=0&bedrooms=%2A%3A2" \
+  url near-address '42 Example' 0.25 --bedrooms '*:2'
+expect_output "$rentcast_endpoint?latitude=30.1234567891&longitude=-97.7&radius=100.00&status=Active&limit=50&offset=0" \
+  url near 30.1234567891 -97.7 100.00
+expect_output "$rentcast_endpoint/x%2Fy%3Fz%23hash%25" id-url 'x/y?z#hash%'
+expect_failure 2 url near 90.00001 -97 1
+expect_failure 2 url near 30 -180.0001 1
+expect_failure 2 url near 30 -97 0
+expect_failure 2 url near 30 -97 100.0001
+expect_failure 2 url zip 2139
+expect_failure 2 url city Grinnell ia
+expect_failure 2 url state IA Active 0 0
+expect_failure 2 url state IA Active 501 0
+expect_failure 2 url state IA Active 50 2147483648
+expect_failure 2 url state IA Active 50 9999999999
+expect_failure 2 url state IA Active 50 -1
+expect_failure 2 url state IA Unknown 10 0
+expect_failure 2 url state IA --bedrooms 3:1
+expect_failure 2 url state IA --bedrooms '*:*'
+expect_failure 2 url address '42 Example' Active 50 0
+expect_failure 2 id-url ..
+expect_failure 3 fetch zip 02139
+expect_failure 3 id-fetch synthetic-id
+"$rentcast_binary" fixture search "$rentcast_fixtures/sample-search.json" >"$rentcast_capture"
+cmp -- "$rentcast_fixtures/sample-search.json" "$rentcast_capture"
+printf 'PASS exact search fixture bytes\n'
+"$rentcast_binary" fixture detail "$rentcast_fixtures/sample-detail.json" >"$rentcast_capture"
+cmp -- "$rentcast_fixtures/sample-detail.json" "$rentcast_capture"
+printf 'PASS exact detail fixture bytes\n'
+expect_failure 6 fixture detail "$rentcast_fixtures/sample-search.json"
+expect_failure 6 fixture search "$rentcast_fixtures/sample-detail.json"
+expect_failure 6 fixture search "$rentcast_fixtures/malformed.json"
+expect_failure 6 fixture search "$rentcast_fixtures/absent.json"

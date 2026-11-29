@@ -1,0 +1,6 @@
+package rentcast
+version = 0.1.0
+depends = contrib, idric_net, icu_response
+modules = RentCast, RentCast.Query
+main = RentCast
+executable = rentcast

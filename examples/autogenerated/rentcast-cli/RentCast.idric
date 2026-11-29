@@ -1,0 +1,125 @@
+module RentCast
+
+import Data.Text
+import Language.JSON
+import Network.HTTP
+import Network.URL
+import Response
+import System
+import System.File
+import RentCast.Query
+
+-- Run network effects only after validating the complete request.
+%default covering
+
+usage : Text
+usage =
+  "rentcast url city CITY STATE [Active|Inactive LIMIT OFFSET]\n" ++
+  "rentcast url zip ZIP [Active|Inactive LIMIT OFFSET]\n" ++
+  "rentcast url state STATE [Active|Inactive LIMIT OFFSET]\n" ++
+  "rentcast url address ADDRESS\n" ++
+  "rentcast url near-address ADDRESS RADIUS [Active|Inactive LIMIT OFFSET]\n" ++
+  "rentcast url near LATITUDE LONGITUDE RADIUS [Active|Inactive LIMIT OFFSET]\n" ++
+  "rentcast id-url LISTING-ID\n" ++
+  "rentcast fixture search|detail FILE\n" ++
+  "Searches accept --bedrooms COUNT or --bedrooms MIN:MAX before page options.\n" ++
+  "Use fetch or id-fetch with the same arguments for one HTTPS request. " ++
+  "A fetch requires RENTCAST_API_KEY in the local environment."
+
+reject : Int → Text → IO ()
+reject code message = do
+  _ ← fPutStrLn stderr ("rentcast: " ++ message)
+  case code of
+    2 ⇒ exitWith (ExitFailure 2)
+    3 ⇒ exitWith (ExitFailure 3)
+    4 ⇒ exitWith (ExitFailure 4)
+    5 ⇒ exitWith (ExitFailure 5)
+    6 ⇒ exitWith (ExitFailure 6)
+    _ ⇒ exitFailure
+
+page_request : geography → Maybe bedroom_filter → List Text → Either Text Text
+page_request location bedrooms [] = listing_url (Query_With location active_listing 50 0 bedrooms)
+page_request location bedrooms [status, limit, offset] = do
+  choice_of_status ← parse_status status
+  page_size ← parse_page_integer limit
+  first_index ← parse_page_integer offset
+  listing_url (Query_With location choice_of_status page_size first_index bedrooms)
+page_request _ _ _ = Left "page options are STATUS LIMIT OFFSET"
+
+search_options : geography → List Text → Either Text Text
+search_options location ("--bedrooms" :: wanted :: page) = do
+  bedrooms ← parse_bedrooms wanted
+  page_request location (Just bedrooms) page
+search_options location page = page_request location Nothing page
+
+search_request : List Text → Either Text Text
+search_request ("city" :: city :: state :: options) = search_options (city_state city state) options
+search_request ("zip" :: zipcode :: options) = search_options (zip_code zipcode) options
+search_request ("state" :: state :: options) = search_options (state_only state) options
+search_request ["address", address] = address_url address
+search_request ("address" :: _) = Left "exact address lookup takes only the full address"
+search_request ("near-address" :: address :: radius :: options) =
+  search_options (address_circle address radius) options
+search_request ("near" :: latitude :: longitude :: radius :: options) =
+  search_options (coordinate_circle latitude longitude radius) options
+search_request _ = Left "expected city, state, zip, address, near-address or near search"
+
+choice response_shape one_of
+  listing_search
+  listing_detail
+
+is_listing_object : JSON → Bool
+is_listing_object (JObject _) = True
+is_listing_object _ = False
+
+valid_shape : response_shape → JSON → Bool
+valid_shape listing_search (JArray entries) = all is_listing_object entries
+valid_shape listing_detail document = is_listing_object document
+valid_shape _ _ = False
+
+emit_response : response_shape → Text → IO ()
+emit_response expected body = case Language.JSON.parse body of
+  Nothing ⇒ reject 6 "provider response is invalid JSON"
+  Just document ⇒ if valid_shape expected document then putStr body else
+    reject 6 "provider response has an unexpected JSON shape"
+
+read_fixture : response_shape → Text → IO ()
+read_fixture expected path = do
+  result ← readFile path
+  case result of
+    Left _ ⇒ reject 6 "failed to read offline fixture"
+    Right body ⇒ emit_response expected body
+
+fetch_once : response_shape → Text → IO ()
+fetch_once expected address = case parse_url address of
+  Left _ ⇒ reject 2 "failed to parse provider URL"
+  Right target ⇒ do
+    secret ← getEnv "RENTCAST_API_KEY"
+    case secret of
+      Nothing ⇒ reject 3 "RENTCAST_API_KEY is required"
+      Just token ⇒ if token ≟ "" then reject 3 "RENTCAST_API_KEY is empty" else
+        case make_credential_header "X-Api-Key" token of
+          Left _ ⇒ reject 3 "RENTCAST_API_KEY is invalid"
+          Right authorization ⇒ do
+            response ← fetch_response (get target) [authorization]
+            case response of
+              Left _ ⇒ reject 5 "request transport failed"
+              Right received ⇒ if received.status ≟ 200 then emit_response expected received.body else
+                reject 4 ("provider returned HTTP " ++ show received.status)
+
+operate : (Text → IO ()) → Either Text Text → IO ()
+operate action (Right address) = action address
+operate _ (Left problem) = reject 2 problem
+
+main : IO ()
+main = do
+  arguments ← getArgs
+  case arguments of
+    [_, "help"] ⇒ putStrLn usage
+    [_, "id-url", identifier] ⇒ operate putStrLn (listing_id_url identifier)
+    [_, "id-fetch", identifier] ⇒ operate (fetch_once listing_detail) (listing_id_url identifier)
+    [_, "fixture", "search", path] ⇒ read_fixture listing_search path
+    [_, "fixture", "detail", path] ⇒ read_fixture listing_detail path
+    _ :: "url" :: search ⇒ operate putStrLn (search_request search)
+    _ :: "fetch" :: search ⇒ operate (fetch_once listing_search) (search_request search)
+    _ ⇒ reject 2 usage
