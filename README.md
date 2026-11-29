@@ -6,6 +6,10 @@ This repository is the consolidation point for the CLI/API-access programs that 
 
 ## Current programs
 
+- `rentcast` — typed US long-term rental listing request and lookup
+  for the RentCast API, with one-request ICU fetches. See
+  [RentCast commands and verification](checkpoints/rentcast/README.md).
+
 - `jobicy` — executable Idriç Jobicy public remote-job CLI: bounded cursor
   traversal, complete descriptions, status/taxonomy commands, TSV/JSONL output,
   and installed-command tests. See `checkpoints/jobicy/README.md` for executed

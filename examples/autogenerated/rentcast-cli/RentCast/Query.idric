@@ -1,0 +1,198 @@
+module RentCast.Query
+
+import Data.List
+import Data.Text
+
+public export
+choice geography one_of
+  address_circle Text Text
+  city_state Text Text
+  state_only Text
+  zip_code Text
+  coordinate_circle Text Text Text
+
+public export
+choice listing_status one_of
+  active_listing
+  inactive_listing
+
+public export
+choice bedroom_filter one_of
+  exact_bedrooms Integer
+  between_bedroom_counts Integer Integer
+  at_least_bedrooms Integer
+  at_most_bedrooms Integer
+
+public export
+record RentalQuery where
+  constructor Query_With
+  where_to_search : geography
+  wanted_status : listing_status
+  page_size : Int
+  offset : Int
+  bedroom_count : Maybe bedroom_filter
+
+provider_endpoint : Text
+provider_endpoint = "https://api.rentcast.io/v1/listings/rental/long-term"
+
+hex_digit : Int → Char
+hex_digit value = if value < 10 then chr (ord '0' + value) else chr (ord 'A' + value - 10)
+
+escaped_byte : Int → Text
+escaped_byte value = pack ['%', hex_digit (value `div` 16), hex_digit (value `mod` 16)]
+
+unreserved : Char → Bool
+unreserved value = (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
+  (value >= '0' && value <= '9') || elem value ['-', '.', '_', '~']
+
+encode_character : Char → Text
+encode_character value =
+  let scalar = ord value in
+  if unreserved value then singleton value
+  else if scalar < 128 then escaped_byte scalar
+  else if scalar < 2048 then escaped_byte (192 + scalar `div` 64) ++ escaped_byte (128 + scalar `mod` 64)
+  else if scalar < 65536 then escaped_byte (224 + scalar `div` 4096) ++ escaped_byte (128 + (scalar `div` 64) `mod` 64) ++ escaped_byte (128 + scalar `mod` 64)
+  else escaped_byte (240 + scalar `div` 262144) ++ escaped_byte (128 + (scalar `div` 4096) `mod` 64) ++ escaped_byte (128 + (scalar `div` 64) `mod` 64) ++ escaped_byte (128 + scalar `mod` 64)
+
+export
+percent_encode : Text → Text
+percent_encode value = concatMap encode_character (unpack value)
+
+visible_nonempty : Text → Bool
+visible_nonempty value = any (\character ⇒ character > ' ') (unpack value) &&
+  all (\character ⇒ character >= ' ' && not (ord character ≟ 127)) (unpack value)
+
+ascii_digit : Char → Bool
+ascii_digit digit = digit >= '0' && digit <= '9'
+
+uppercase : Char → Bool
+uppercase letter = letter >= 'A' && letter <= 'Z'
+
+valid_state : Text → Bool
+valid_state value = length (unpack value) ≟ 2 && all uppercase (unpack value)
+
+require : Bool → Text → Either Text ()
+require True _ = Right ()
+require False problem = Left problem
+
+decimal_parts : List Char → Either Text (List Char, List Char)
+decimal_parts characters =
+  let (integer_digits, rest) = span ascii_digit characters in
+  case (integer_digits, rest) of
+    ([], _) ⇒ Left "decimal value must start with digits"
+    (_, []) ⇒ Right (integer_digits, [])
+    (_, '.' :: fraction) ⇒ if not (null fraction) && all ascii_digit fraction
+      then Right (integer_digits, fraction) else Left "invalid decimal fraction"
+    _ ⇒ Left "invalid decimal value"
+
+digit_total : List Char → Integer
+digit_total = foldl (\value, digit ⇒ value × 10 + cast (ord digit - ord '0')) 0
+
+check_decimal : Bool → Integer → Bool → Text → Either Text ()
+check_decimal allow_negative bound require_positive value = do
+  let characters = unpack value
+  digits ← case characters of
+    '-' :: rest ⇒ if allow_negative then Right rest else Left "negative value is out of range"
+    _ ⇒ Right characters
+  (integer_digits, fraction) ← decimal_parts digits
+  require (length integer_digits <= 3) "decimal value is out of range"
+  let integer_value = digit_total integer_digits
+  let has_fraction = any (\digit ⇒ not (digit ≟ '0')) fraction
+  require (integer_value < bound || (integer_value ≟ bound && not has_fraction))
+    "decimal value is out of range"
+  require (not require_positive || integer_value > 0 || has_fraction) "radius must be positive"
+
+location_parameters : geography → Either Text (List (Text, Text))
+location_parameters (address_circle address radius) = do
+  require (visible_nonempty address) "address must be nonempty text"
+  check_decimal False 100 True radius
+  pure [("address", address), ("radius", radius)]
+location_parameters (city_state city state) = do
+  require (visible_nonempty city) "city must be nonempty text"
+  require (valid_state state) "state must be two uppercase letters"
+  pure [("city", city), ("state", state)]
+location_parameters (state_only state) = do
+  require (valid_state state) "state must be two uppercase letters"
+  pure [("state", state)]
+location_parameters (zip_code zipcode) = do
+  require (length (unpack zipcode) ≟ 5 && all ascii_digit (unpack zipcode)) "ZIP must be five digits"
+  pure [("zipCode", zipcode)]
+location_parameters (coordinate_circle latitude longitude radius) = do
+  check_decimal True 90 False latitude
+  check_decimal True 180 False longitude
+  check_decimal False 100 True radius
+  pure [("latitude", latitude), ("longitude", longitude), ("radius", radius)]
+
+status_parameter : listing_status → Text
+status_parameter active_listing = "Active"
+status_parameter inactive_listing = "Inactive"
+
+format_parameter : (Text, Text) → Text
+format_parameter (name, value) = name ++ "=" ++ percent_encode value
+
+bedroom_count_from : List Char → Either Text Integer
+bedroom_count_from digits =
+  if null digits || not (all ascii_digit digits)
+    then Left "bedroom count must be a nonnegative integer"
+    else Right (digit_total digits)
+
+export
+parse_bedrooms : Text → Either Text bedroom_filter
+parse_bedrooms text =
+  let (first, rest) = break (≟ ':') (unpack text) in
+  case (first, rest) of
+    (_, []) ⇒ map exact_bedrooms (bedroom_count_from first)
+    (['*'], ':' :: upper) ⇒ map at_most_bedrooms (bedroom_count_from upper)
+    (_, [':', '*']) ⇒ map at_least_bedrooms (bedroom_count_from first)
+    (_, ':' :: upper) ⇒ do
+      minimum ← bedroom_count_from first
+      maximum ← bedroom_count_from upper
+      require (minimum <= maximum) "bedroom range must be in ascending order"
+      pure (between_bedroom_counts minimum maximum)
+    _ ⇒ Left "invalid bedroom filter"
+
+bedroom_parameter : bedroom_filter → Text
+bedroom_parameter (exact_bedrooms count) = show count
+bedroom_parameter (between_bedroom_counts first last_count) = show first ++ ":" ++ show last_count
+bedroom_parameter (at_least_bedrooms count) = show count ++ ":*"
+bedroom_parameter (at_most_bedrooms count) = "*:" ++ show count
+
+export
+parse_status : Text → Either Text listing_status
+parse_status "Active" = Right active_listing
+parse_status "Inactive" = Right inactive_listing
+parse_status _ = Left "status must be Active or Inactive"
+
+export
+parse_page_integer : Text → Either Text Int
+parse_page_integer value =
+  let characters = unpack value in
+  if null characters || length characters > 10 || not (all ascii_digit characters)
+    then Left "page parameters must be nonnegative decimal integers"
+    else let number = digit_total characters in
+      if number > 2147483647 then Left "page parameter exceeds the documented int32 range" else Right (cast number)
+
+export
+listing_url : RentalQuery → Either Text Text
+listing_url query = do
+  require (query.page_size >= 1 && query.page_size <= 500) "limit must be 1–500"
+  require (query.offset >= 0 && query.offset <= 2147483647) "offset must fit nonnegative int32"
+  location ← location_parameters query.where_to_search
+  let bedroom_fields = case query.bedroom_count of
+        Nothing ⇒ []
+        Just value ⇒ [("bedrooms", bedroom_parameter value)]
+  let query_fields = location ++ [("status", status_parameter query.wanted_status),
+                                    ("limit", show query.page_size), ("offset", show query.offset)] ++ bedroom_fields
+  pure (provider_endpoint ++ "?" ++ concat (intersperse "&" (map format_parameter query_fields)))
+
+export
+listing_id_url : Text → Either Text Text
+listing_id_url identifier = do
+  require (visible_nonempty identifier && not (elem identifier [".", ".."])) "invalid RentCast listing ID"
+  pure (provider_endpoint ++ "/" ++ percent_encode identifier)
+
+export
+address_url : Text → Either Text Text
+address_url address = do
+  require (visible_nonempty address) "address must be nonempty text"
+  pure (provider_endpoint ++ "?" ++ format_parameter ("address", address))
