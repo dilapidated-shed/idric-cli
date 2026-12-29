@@ -1,0 +1,107 @@
+#!/usr/bin/env grease
+# Every negative runs on an independent private copy. A failed command or a
+# generic error is insufficient. The expected rejection reason must match.
+set -eu
+set -o pipefail
+if (int($#) !== 3) {
+    echo 'usage: grease test-verify-installed.grease ABS_GREASE ABS_TRUSTED_BUILD_EXEC ABS_INSTALLED_PREFIX' >&2
+    exit 2
+}
+var grease = $1
+var reference = $2
+var prefix = $3
+if (not grease.startsWith('/')) { exit 2 }
+test -x "$grease"
+var parent = "$(/usr/bin/dirname -- "$0")"
+var checker = "$(/usr/bin/realpath -e -- "$parent/verify-installed.grease")"
+var private = "$(/usr/bin/mktemp -d)"
+trap --add EXIT { /usr/bin/rm -rf -- "$private" }
+var root = "$private/installed prefix"
+var bin = "$root/bin"
+var tab = "$(printf '\t')"
+var rejected_count = 0
+
+proc expect_valid (label, install) {
+    "$grease" "$checker" "$reference" "$install" > "$private/out"
+    /usr/bin/grep -Fxq "PASS$[tab]installed payloads$[tab]3 commands$[tab]20 regular files" "$private/out"
+    printf 'PASS\t%s\n' "$label"
+}
+proc expect_refusal (label, reason, item) {
+    try { "$grease" "$checker" "$reference" "$root" > "$private/out" 2> "$private/err" }
+    var code = _error.code
+    if (code !== 1) { echo "FAIL $label returned $code" >&2; exit 1 }
+    if /usr/bin/grep -q "^PASS$tab" "$private/out" { echo "FAIL: accepted $label" >&2; exit 1 }
+    /usr/bin/grep -Fxq "FAIL$tab$reason$tab$item" "$private/err" || {
+        /usr/bin/cat "$private/err" >&2
+        echo "FAIL $label rejected for the wrong reason" >&2
+        exit 1
+    }
+    printf 'PASS\t%s\trefused\t%s\n' "$label" "$reason"
+    setglobal rejected_count += 1
+}
+proc reset_copy {
+    /usr/bin/rm -rf -- "$root"
+    /usr/bin/mkdir -p -- "$bin"
+    for name in indeed jobicy nhtsa-vin {
+        /usr/bin/cp -a -- "$prefix/bin/$name" "$prefix/bin/$[name]_app" "$bin/"
+    }
+}
+
+expect_valid original "$prefix"
+reset_copy
+/usr/bin/touch "$bin/other-product"
+expect_valid relocated-with-other-products "$root"
+
+reset_copy
+/usr/bin/cp -- "$bin/jobicy_app/libicu_transport.so" "$bin/indeed_app/libicu_transport.so"
+expect_refusal jobicy-transport-in-indeed bytes indeed_app/libicu_transport.so
+reset_copy
+/usr/bin/cp -- "$bin/indeed_app/libicu_transport.so" "$bin/jobicy_app/libicu_transport.so"
+expect_refusal indeed-transport-in-jobicy bytes jobicy_app/libicu_transport.so
+reset_copy
+var compiled = "$bin/nhtsa-vin_app/nhtsa-vin.so"
+var before = "$(/usr/bin/stat -c '%s' -- "$compiled")"
+printf 'X' | /usr/bin/dd "of=$compiled" bs=1 count=1 conv=notrunc status=none
+var after = "$(/usr/bin/stat -c '%s' -- "$compiled")"
+test "$before" = "$after"
+expect_refusal changed-byte-same-size bytes nhtsa-vin_app/nhtsa-vin.so
+reset_copy
+/usr/bin/cp -- /usr/bin/true "$bin/indeed"
+expect_refusal successful-no-op-launcher bytes indeed
+reset_copy
+/usr/bin/rm -- "$bin/jobicy_app/source.sha256"
+expect_refusal missing-source-sidecar regular-file "$bin/jobicy_app/source.sha256"
+reset_copy
+/usr/bin/rm -- "$bin/indeed_app/libidris2_support.so"
+expect_refusal missing-runtime-sidecar regular-file "$bin/indeed_app/libidris2_support.so"
+reset_copy
+/usr/bin/touch "$bin/nhtsa-vin_app/.unexpected"
+expect_refusal hidden-extra-file unexpected-entry "$bin/nhtsa-vin_app"
+reset_copy
+/usr/bin/mkdir "$bin/indeed_app/stale"
+expect_refusal extra-directory unexpected-entry "$bin/indeed_app"
+reset_copy
+/usr/bin/ln -sf -- "$reference/jobicy" "$bin/jobicy"
+expect_refusal symlink-launcher link "$bin/jobicy"
+reset_copy
+/usr/bin/ln -sf -- "$reference/indeed_app/libicu_transport.so" "$bin/indeed_app/libicu_transport.so"
+expect_refusal symlink-library link "$bin/indeed_app/libicu_transport.so"
+reset_copy
+/usr/bin/mv -- "$bin/jobicy_app" "$root/elsewhere"
+/usr/bin/ln -s -- "$root/elsewhere" "$bin/jobicy_app"
+expect_refusal symlink-app-directory link "$bin/jobicy_app"
+reset_copy
+/usr/bin/ln -- "$bin/indeed" "$root/shared"
+expect_refusal hardlinked-launcher shared-inode "$bin/indeed"
+reset_copy
+/usr/bin/chmod a-x "$bin/nhtsa-vin"
+expect_refusal launcher-lost-execute-bit mode nhtsa-vin
+reset_copy
+/usr/bin/rm -- "$bin/jobicy_app/libicu_transport.so"
+/usr/bin/mkfifo "$bin/jobicy_app/libicu_transport.so"
+expect_refusal nonregular-transport regular-file "$bin/jobicy_app/libicu_transport.so"
+reset_copy
+setvar reference = "$bin"
+expect_refusal install-as-own-reference same-tree "$bin"
+test "$rejected_count" -eq 15
+printf 'PASS\tinstalled verification\t2 positive\t%s targeted rejections\n' "$rejected_count"

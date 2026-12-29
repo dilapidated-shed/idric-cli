@@ -1,0 +1,149 @@
+#!/usr/bin/env grease
+# Linux x86-64, Grease D. The three Idriç applications must already be built.
+# No provider calls. Only the private temporary directory receives installs.
+set -eu
+set -o pipefail
+if (int($#) !== 4) {
+    echo 'usage: coinstall.grease ABS_AZ_ROOT ABS_CLI_ROOT ABS_KITCHEN_ROOT ABS_GREASE' >&2
+    exit 2
+}
+var az_root = $1
+var cli_root = $2
+var kitchen_root = $3
+var grease = $4
+var parent = "$(dirname -- "$0")"
+var verifier = "$(realpath -e -- "$parent/verify-installed.grease")"
+for path in "$az_root" "$cli_root" "$kitchen_root" "$grease" {
+    if (not path.startsWith('/')) { echo 'absolute paths required' >&2; exit 2 }
+}
+test "$(uname -sm)" = 'Linux x86_64'
+test -x "$grease"
+"$grease" --version | grep -F 'native D translation'
+test -f "$az_root/Makefile"
+test -f "$cli_root/Makefile"
+test -f "$kitchen_root/tasks/jobicy-cli/1.grease"
+for name in indeed jobicy nhtsa-vin {
+    test -x "$cli_root/build/exec/$name"
+    test -s "$cli_root/build/exec/$[name]_app/libicu_transport.so"
+}
+sha256sum "$grease" "$az_root/Makefile" "$cli_root/Makefile" "$kitchen_root/tasks/jobicy-cli/1.grease"
+var private = "$(mktemp -d /tmp/coinstall.XXXXXXXXXX)"
+trap --add EXIT { rm -rf -- "$private" }
+mkdir "$private/runtime" "$private/working directory" "$private/tmp"
+ln -s -- "$grease" "$private/runtime/grease"
+cd -- "$private/working directory"
+
+proc install_products (destination, repository, ...targets) {
+    env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 TMPDIR="$private/tmp" \
+        make --no-print-directory -s -C "$repository" @targets \
+        "DESTDIR=$destination" PREFIX=/usr "KITCHEN_ROOT=$kitchen_root" "GREASE=$grease"
+}
+
+# Compare names, links, modes, inodes, timestamps and content. Even an
+# identical rewrite followed by a refusal must fail this check.
+proc snapshot (destination, result) {
+    find "$destination" -printf '%P\t%y\t%l\t%m\t%i\t%T@\t%C@\n' | LC_ALL=C sort > "$result"
+    find "$destination" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum >> "$result"
+}
+
+proc refuse_generic (destination, label) {
+    snapshot "$destination" "$private/before"
+    try { install_products "$destination" "$cli_root" install > "$private/log" 2>&1 }
+    var status = _error.code
+    snapshot "$destination" "$private/after"
+    diff -u "$private/before" "$private/after"
+    if (status === 0) { echo 'FAIL generic install returned success' >&2; exit 1 }
+    grep -Fq 'install-indeed' "$private/log"
+    printf 'PASS\t%s\tgeneric install refused without changes\texit=%s\n' "$label" "$status"
+}
+
+proc offline (bin, ...args) {
+    env -i PATH="$private/runtime:$bin:/usr/bin:/bin" LC_ALL=C.UTF-8 \
+        TMPDIR="$private/tmp" XDG_CONFIG_HOME="$private/config" \
+        XDG_STATE_HOME="$private/state" XDG_CACHE_HOME="$private/cache" @args
+}
+
+proc check_install (bin, order, pass) {
+    "$grease" "$verifier" "$cli_root/build/exec" "$(dirname -- "$bin")" > verified
+    tail -1 verified
+    for name in az abe aa zillow idric_sms_service {
+        test -x "$bin/$name"
+        test ! -L "$bin/$name"
+        cmp "$az_root/bin/$name" "$bin/$name"
+    }
+    # Exercise the installed names via PATH and their actual shebangs.
+    offline "$bin" az link B012345678 > actual
+    printf '%s\n' 'https://www.amazon.com/dp/B012345678?tag=macguyver03-20' > expected
+    cmp expected actual
+    offline "$bin" env PREFIX="$(dirname -- "$bin")" GREASE="$grease" \
+        sh "$kitchen_root/tasks/product-lookup/amazon-az.sh" link B012345678 > actual
+    cmp expected actual
+    offline "$bin" abe link 'https://www.abebooks.com/servlet/BookDetailsPL?bi=42&x=y' > actual
+    printf '%s\n' 'https://affiliates.abebooks.com/c/349003/77798/2029?u=https%3A%2F%2Fwww.abebooks.com%2Fservlet%2FBookDetailsPL%3Fbi%3D42%26x%3Dy' > expected
+    cmp expected actual
+    offline "$bin" indeed fixture "$cli_root/checkpoints/indeed/fixtures/normal.json" > actual
+    cut -f1,2,4,5,8 actual | tail -n +2 > rows
+    printf 'Indeed\toffline-response\tSynthetic Employer\tMathematician\tincomplete\nIndeed\toffline-response\tSynthetic Ω\tUnicode λ π\tincomplete\n' > expected
+    cmp expected rows
+    offline "$bin" jobicy fixture "$cli_root/checkpoints/jobicy/fixtures/normal.json" > actual
+    cut -f1-3,5 actual | tail -n +2 > rows
+    printf 'Jobicy\toffline-fixture\t123456\tSynthetic π 😀\nJobicy\toffline-fixture\t123457\tSynthetic no salary\n' > expected
+    cmp expected rows
+    offline "$bin" nhtsa-vin fixture 1HGCM82633A004352 "$cli_root/checkpoints/nhtsa/fixtures/honda-synthetic.json" --tsv > actual
+    grep -Fxq "$(printf 'VIN\tpresent\t1HGCM82633A004352')" actual
+    grep -Fxq "$(printf 'Make\tpresent\tHONDA')" actual
+    grep -Fxq "$(printf 'Model\tpresent\tAccord')" actual
+    printf 'PASS\t%s\tpass %s\t8 commands compared, 3 link checks, 3 fixture checks\n' "$order" "$pass"
+}
+
+proc reject_collision (destination, name, issue) {
+    snapshot "$destination" "$private/before"
+    try { install_products "$destination" "$cli_root" "install-$name" > "$private/log" 2>&1 }
+    var status = _error.code
+    snapshot "$destination" "$private/after"
+    diff -u "$private/before" "$private/after"
+    test "$status" -ne 0
+    grep -Fq 'refusing to overwrite' "$private/log"
+    printf 'PASS\t%s\t%s refused before writes\n' "$name" "$issue"
+}
+
+for order in az-first cli-first {
+    var destination = "$private/$order"
+    mkdir "$destination"
+    for pass in 1 2 {
+        if (order === 'az-first') { install_products "$destination" "$az_root" install }
+        install_products "$destination" "$cli_root" install-indeed install-jobicy install-nhtsa-vin
+        if (order === 'cli-first') { install_products "$destination" "$az_root" install }
+        check_install "$destination/usr/bin" "$order" "$pass"
+    }
+    refuse_generic "$destination" "$order"
+}
+diff -qr --no-dereference "$private/az-first" "$private/cli-first"
+"$grease" "$(dirname -- "$verifier")/test-verify-installed.grease" "$grease" \
+    "$cli_root/build/exec" "$private/cli-first/usr"
+mkdir "$private/fresh"
+refuse_generic "$private/fresh" fresh
+for name in indeed jobicy nhtsa-vin {
+    var candidate = "$private/conflict-$name"
+    var bin = "$candidate/usr/bin"
+    cp -a "$private/az-first" "$candidate"
+    var other = 'jobicy'
+    if (name === 'jobicy') { setvar other = 'indeed' }
+    var app = "$bin/$[name]_app"
+    mv "$app" "$bin/kept"
+    ln -s "$[other]_app" "$app"
+    reject_collision "$candidate" "$name" redirected-app
+    rm "$app"
+    mv "$bin/kept" "$app"
+    mv "$app/libicu_transport.so" "$bin/saved"
+    ln "$bin/$[other]_app/libicu_transport.so" "$app/libicu_transport.so"
+    reject_collision "$candidate" "$name" hardlinked-transport
+    rm "$app/libicu_transport.so"
+    mv "$bin/saved" "$app/libicu_transport.so"
+    touch "$app/.unrelated"
+    reject_collision "$candidate" "$name" foreign-file
+    rm "$app/.unrelated"
+    cp /usr/bin/true "$bin/$name"
+    reject_collision "$candidate" "$name" foreign-launcher
+}
+printf 'PASS\tcoinstall\tboth orders agree after reinstallation\n'

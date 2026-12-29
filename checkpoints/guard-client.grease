@@ -1,0 +1,45 @@
+#!/usr/bin/env grease
+# Linux host installation into a private prefix. Never merge one application's
+# Chez support tree into another, including through symlinks or shared files.
+set -eu
+if (len(ARGV) !== 2) { exit 2 }
+var name = $1
+var prefix = $2
+if (name !== 'indeed' and name !== 'jobicy' and name !== 'nhtsa-vin') { exit 2 }
+if (not prefix.startsWith('/')) { echo 'absolute install prefix required' >&2; exit 2 }
+var bin = "$prefix/bin"
+var source = "$(pwd)/build/exec"
+var app = "$[name]_app"
+
+proc refuse (path) {
+    echo "refusing to overwrite $path, stage $name in a fresh prefix" >&2
+    exit 1
+}
+proc check_tree (base) {
+    test ! -L "$base/$name" || refuse "$base/$name"
+    test -f "$base/$name" || refuse "$base/$name"
+    test -x "$base/$name" || refuse "$base/$name"
+    var links = "$(stat -c %h -- "$base/$name")"
+    test "$links" = 1 || refuse "$base/$name"
+    test ! -L "$base/$app" || refuse "$base/$app"
+    test -d "$base/$app" || refuse "$base/$app"
+    # All three packages currently have flat sets of regular sidecar files.
+    var unusual = "$(find "$base/$app" -mindepth 1 '(' '!' -type f -o '!' -links 1 ')' -print -quit)"
+    test -z "$unusual" || refuse "$unusual"
+    test -s "$base/$app/libicu_transport.so" || refuse "$base/$app"
+    test -s "$base/$app/$name.so" || refuse "$base/$app"
+}
+
+# Compare lexical and resolved paths before creating directories.
+var lexical = "$(realpath -ms -- "$bin")"
+var resolved = "$(realpath -m -- "$bin")"
+test "$lexical" = "$resolved" || refuse "$bin"
+check_tree "$source"
+for path in "$bin/$name" "$bin/$app" {
+    test ! -L "$path" || refuse "$path"
+}
+if test -e "$bin/$name" || test -e "$bin/$app" {
+    check_tree "$bin"
+    cmp -s -- "$source/$name" "$bin/$name" || refuse "$bin/$name"
+    diff -qr --no-dereference "$source/$app" "$bin/$app" || refuse "$bin/$app"
+}

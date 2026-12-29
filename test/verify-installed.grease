@@ -1,0 +1,76 @@
+#!/usr/bin/env grease
+# Read-only check for the Linux x86-64 Chez package layout in idric-cli 8b6aec4.
+# The caller supplies a separate, trusted, immutable build/exec. Stop writers
+# to the staging tree before verification and keep them stopped until promotion.
+# This comparison neither runs the candidates nor authenticates build provenance.
+set -eu
+set -o pipefail
+if (int($#) !== 2) {
+    echo 'usage: grease verify-installed.grease ABS_TRUSTED_BUILD_EXEC ABS_INSTALLED_PREFIX' >&2
+    exit 2
+}
+var reference = $1
+var prefix = $2
+var destination = "$prefix/bin"
+
+proc reject (reason, item) {
+    printf 'FAIL\t%s\t%s\n' "$reason" "$item" >&2
+    exit 1
+}
+proc directory (path) {
+    if (not path.startsWith('/')) { reject absolute-path-required "$path" }
+    test ! -L "$path" || reject link "$path"
+    test -d "$path" || reject directory "$path"
+    var canonical = "$(/usr/bin/realpath -e -- "$path")"
+    test "$canonical" = "$path" || reject noncanonical-path "$path"
+}
+proc payload (path) {
+    test ! -L "$path" || reject link "$path"
+    test -f "$path" || reject regular-file "$path"
+    test -s "$path" || reject empty "$path"
+    var links = "$(/usr/bin/stat -c '%h' -- "$path")"
+    test "$links" = 1 || reject shared-inode "$path"
+}
+proc same_mode (relative) {
+    var expected = "$(/usr/bin/stat -c '%a' -- "$reference/$relative")"
+    var actual = "$(/usr/bin/stat -c '%a' -- "$destination/$relative")"
+    test "$expected" = "$actual" || reject mode "$relative"
+}
+proc identical (relative) {
+    payload "$reference/$relative"
+    payload "$destination/$relative"
+    same_mode "$relative"
+    /usr/bin/cmp -s -- "$reference/$relative" "$destination/$relative" || reject bytes "$relative"
+    var digest = "$(/usr/bin/sha256sum < "$destination/$relative" | /usr/bin/cut -d ' ' -f 1)"
+    printf 'verified\t%s\t%s\n' "$relative" "$digest"
+}
+directory "$reference"
+directory "$prefix"
+directory "$destination"
+/usr/bin/test ! "$reference" -ef "$destination" || reject same-tree "$destination"
+
+# Each application is flat. Check every required path, then count all immediate
+# entries including hidden ones. No candidate-supplied file list is trusted.
+# Other commands in PREFIX/bin are intentionally outside these three packages.
+for program in indeed jobicy nhtsa-vin {
+    var app = "$[program]_app"
+    directory "$reference/$app"
+    directory "$destination/$app"
+    same_mode "$app"
+    identical "$program"
+    test -x "$destination/$program" || reject executable "$program"
+    for file in "$program.so" "$program.ss" libicu_transport.so libidris2_support.so compileChez {
+        identical "$app/$file"
+    }
+    test -x "$destination/$app/$program.so" || reject executable "$app/$program.so"
+    var expected_count = 5
+    if (program !== 'nhtsa-vin') {
+        identical "$app/source.sha256"
+        setvar expected_count = 6
+    }
+    for tree in "$reference" "$destination" {
+        var observed_count = "$(/usr/bin/find "$tree/$app" -mindepth 1 -maxdepth 1 -printf x)"
+        if (len(observed_count) !== expected_count) { reject unexpected-entry "$tree/$app" }
+    }
+}
+printf 'PASS\tinstalled payloads\t3 commands\t20 regular files\n'
