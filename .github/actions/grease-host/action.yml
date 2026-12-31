@@ -1,38 +1,34 @@
-name: Recorded Grease host compatibility runtime
-description: Verify the existing native host payload and its declared portable launcher.
+name: Source-built Grease for installed VIN acceptance
+description: Bind the Linux host fixture to the checked Icky DMD build and retain its runtime receipt.
 runs:
   using: composite
   steps:
-    # GitHub fixes a shell for run steps. These are fixed bootstrap invocations;
-    # authored producer logic below runs through Grease, with no fallback.
-    - shell: bash
-      run: mkdir -p .acceptance/grease/bin
-    - shell: bash
-      working-directory: .acceptance/grease
+    # The previous compatibility archive 12192502970 returned HTTP 404.
+    # ci/grease-{host,runtime}.sha256 describe that older build only.
+    - name: Build and qualify the pinned native Grease fixture
+      id: native
+      uses: isomorphisms/ai-ci/grease-fixtures@e44ea1ade6a3130da35e751c65155c1b274c649c
+    - name: Stage the verified executable and retain its build provenance
+      shell: sh
       env:
-        GH_TOKEN: ${{ github.token }}
-      run: gh api repos/dilapidated-shed/grease/actions/artifacts/12192502970/zip > grease-host.zip
-    - shell: bash
-      working-directory: .acceptance/grease
-      run: curl --fail --location --output grease-portable.tar.gz https://github.com/isomorphisms/grease/releases/download/tablet-aarch64-9b3dc8904891/grease-aarch64-termux.tar.gz
-    - shell: bash
-      working-directory: .acceptance/grease
-      run: sha256sum --check "${{ github.workspace }}/ci/grease-host.sha256"
-    - shell: bash
-      working-directory: .acceptance/grease
-      run: unzip -q grease-host.zip _bin/cxx-asan/ysh
-    - shell: bash
-      working-directory: .acceptance/grease
-      run: tar -xzf grease-portable.tar.gz ./bin/grease
-    - shell: bash
-      working-directory: .acceptance/grease
-      run: ln -s ../_bin/cxx-asan/ysh bin/ysh
-    - shell: bash
-      working-directory: .acceptance/grease
-      run: chmod +x bin/grease _bin/cxx-asan/ysh
-    - shell: bash
-      working-directory: .acceptance/grease
-      run: sha256sum --check "${{ github.workspace }}/ci/grease-runtime.sha256"
-    - name: Register the verified Grease command for later custom-shell steps
-      shell: bash
-      run: echo "$GITHUB_WORKSPACE/.acceptance/grease/bin" >> "$GITHUB_PATH"
+        EXECUTABLE: ${{ steps.native.outputs.executable }}
+        RECEIPT: ${{ steps.native.outputs.receipt }}
+      run: |
+        set -eu
+        test -x "$EXECUTABLE"
+        test -s "$RECEIPT/build.tsv"
+        mkdir -p .acceptance/grease/bin .acceptance/receipts
+        # Keep the build dependencies outside the CLI source checked by Flexible Pipes.
+        mv .grease-fixture-src "$RUNNER_TEMP/grease-vin-sources"
+        cp -R "$RECEIPT" .acceptance/receipts/grease
+        install -m 755 "$EXECUTABLE" .acceptance/grease/bin/grease
+        cmp "$EXECUTABLE" .acceptance/grease/bin/grease
+        digest=$(awk '$1=="executable_sha256" {print $2}' .acceptance/receipts/grease/build.tsv)
+        test "${#digest}" -eq 64
+        printf '%s  %s\n' "$digest" .acceptance/grease/bin/grease | sha256sum --check -
+        echo "$GITHUB_WORKSPACE/.acceptance/grease/bin" >> "$GITHUB_PATH"
+    - name: Check the actual Grease custom shell before compiler bootstrap
+      shell: grease {0}
+      run: |
+        test "$(command -v grease)" = "$[ENV.GITHUB_WORKSPACE]/.acceptance/grease/bin/grease"
+        grease --version
