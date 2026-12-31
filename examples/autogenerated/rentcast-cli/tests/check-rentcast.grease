@@ -20,7 +20,7 @@ test -x "$rentcast_binary"
 test -d "$rentcast_fixtures"
 unset RENTCAST_API_KEY
 rentcast_capture=$(mktemp)
-trap --add EXIT { rm -f -- "$rentcast_capture" }
+trap --add EXIT { rm -f -- "$rentcast_capture" "$rentcast_capture.counts" }
 
 rentcast_endpoint='https://api.rentcast.io/v1/listings/rental/long-term'
 
@@ -89,3 +89,13 @@ expect_failure 6 fixture detail "$rentcast_fixtures/sample-search.json"
 expect_failure 6 fixture search "$rentcast_fixtures/sample-detail.json"
 expect_failure 6 fixture search "$rentcast_fixtures/malformed.json"
 expect_failure 6 fixture search "$rentcast_fixtures/absent.json"
+expect_failure 6 fixture detail sample-unit "$rentcast_fixtures/provider-error.json"
+expect_failure 6 fixture detail other-unit "$rentcast_fixtures/sample-detail.json"
+expect_failure 6 fixture search "$rentcast_fixtures/empty-members.json"
+expect_failure 6 fixture search "$rentcast_fixtures/mixed-invalid.json"
+"$rentcast_binary" fixture detail unit-été "$rentcast_fixtures/partial-detail.json" >"$rentcast_capture" 2>"$rentcast_capture.counts"
+cmp -- "$rentcast_fixtures/partial-detail.json" "$rentcast_capture"
+grep -Fx 'rentcast: usable=0 partial=1' "$rentcast_capture.counts"
+"$rentcast_binary" fixture search "$rentcast_fixtures/utf8-search.json" >"$rentcast_capture" 2>"$rentcast_capture.counts"
+cmp -- "$rentcast_fixtures/utf8-search.json" "$rentcast_capture"
+grep -Fx 'rentcast: usable=1 partial=1' "$rentcast_capture.counts"

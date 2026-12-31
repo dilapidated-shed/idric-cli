@@ -1,6 +1,8 @@
 module RentCast
 
 import Data.Text
+import Data.List
+import Data.Maybe
 import Language.JSON
 import Network.HTTP
 import Network.URL
@@ -21,7 +23,7 @@ usage =
   "rentcast url near-address ADDRESS RADIUS [Active|Inactive LIMIT OFFSET]\n" ++
   "rentcast url near LATITUDE LONGITUDE RADIUS [Active|Inactive LIMIT OFFSET]\n" ++
   "rentcast id-url LISTING-ID\n" ++
-  "rentcast fixture search|detail FILE\n" ++
+  "rentcast fixture search FILE or rentcast fixture detail [LISTING-ID] FILE\n" ++
   "Searches accept --bedrooms COUNT or --bedrooms MIN:MAX before page options.\n" ++
   "Use fetch or id-fetch with the same arguments for one HTTPS request. " ++
   "A fetch requires RENTCAST_API_KEY in the local environment."
@@ -67,21 +69,59 @@ search_request _ = Left "expected city, state, zip, address, near-address or nea
 choice response_shape one_of
   listing_search
   listing_detail
+  requested_detail Text
 
-is_listing_object : JSON → Bool
-is_listing_object (JObject _) = True
-is_listing_object _ = False
+choice listing_result one_of
+  partial_listing Text JSON
+  usable_listing Text Double JSON
 
-valid_shape : response_shape → JSON → Bool
-valid_shape listing_search (JArray entries) = all is_listing_object entries
-valid_shape listing_detail document = is_listing_object document
-valid_shape _ _ = False
+field : Text → JSON → Maybe JSON
+field = Language.JSON.Data.lookup
+
+provider_problem : JSON → Bool
+provider_problem document = any (\name ⇒ isJust (field name document)) ["error", "errors", "message"]
+
+decode_listing : Maybe Text → JSON → Either Text listing_result
+decode_listing expected document@(JObject entries) =
+  if provider_problem document then Left "provider returned an error object"
+  else if not (length (nub (map fst entries)) ≟ length entries) then Left "duplicate listing field"
+  else case field "id" document of
+    Just (JString identifier) ⇒ do
+      _ ← listing_id_url identifier
+      if not (maybe True (\wanted ⇒ wanted ≟ identifier) expected) then Left "listing ID differs from request" else
+        case field "price" document of
+          Just (JNumber amount) ⇒ if amount > 0.0 then Right (usable_listing identifier amount document) else
+                                  Left "invalid listing price"
+          Just JNull ⇒ Right (partial_listing identifier document)
+          Nothing ⇒ case field "formattedAddress" document of
+            Just (JString address) ⇒ if any (\c ⇒ c > ' ') (unpack address)
+              then Right (partial_listing identifier document) else Left "empty listing address"
+            _ ⇒ Left "missing listing price and address"
+          _ ⇒ Left "invalid listing price"
+    _ ⇒ Left "missing listing ID"
+decode_listing _ _ = Left "expected a listing object"
+
+decode_response : response_shape → JSON → Either Text (List listing_result)
+decode_response listing_search (JArray entries) = traverse (decode_listing Nothing) entries
+decode_response listing_search document =
+  if provider_problem document then Left "provider returned an error object" else Left "expected a search array"
+decode_response listing_detail document = traverse (decode_listing Nothing) [document]
+decode_response (requested_detail identifier) document = traverse (decode_listing (Just identifier)) [document]
+
+is_partial : listing_result → Bool
+is_partial (partial_listing _ _) = True
+is_partial _ = False
 
 emit_response : response_shape → Text → IO ()
 emit_response expected body = case Language.JSON.parse body of
   Nothing ⇒ reject 6 "provider response is invalid JSON"
-  Just document ⇒ if valid_shape expected document then putStr body else
-    reject 6 "provider response has an unexpected JSON shape"
+  Just document ⇒ case decode_response expected document of
+    Left problem ⇒ reject 6 problem
+    Right listings ⇒ do
+      let incomplete = length (filter is_partial listings)
+      let priced = length (filter (not . is_partial) listings)
+      _ ← fPutStrLn stderr ("rentcast: usable=" ++ show priced ++ " partial=" ++ show incomplete)
+      putStr body
 
 read_fixture : response_shape → Text → IO ()
 read_fixture expected path = do
@@ -117,8 +157,9 @@ main = do
   case arguments of
     [_, "help"] ⇒ putStrLn usage
     [_, "id-url", identifier] ⇒ operate putStrLn (listing_id_url identifier)
-    [_, "id-fetch", identifier] ⇒ operate (fetch_once listing_detail) (listing_id_url identifier)
+    [_, "id-fetch", identifier] ⇒ operate (fetch_once (requested_detail identifier)) (listing_id_url identifier)
     [_, "fixture", "search", path] ⇒ read_fixture listing_search path
+    [_, "fixture", "detail", identifier, path] ⇒ read_fixture (requested_detail identifier) path
     [_, "fixture", "detail", path] ⇒ read_fixture listing_detail path
     _ :: "url" :: search ⇒ operate putStrLn (search_request search)
     _ :: "fetch" :: search ⇒ operate (fetch_once listing_search) (search_request search)

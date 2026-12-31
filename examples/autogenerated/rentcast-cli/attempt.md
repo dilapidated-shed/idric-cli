@@ -19,8 +19,7 @@ it. Source marks the header credential-sensitive. Live HTTP is explicit and
 bounded to one GET for each invocation. The current typed Response adapter
 supplies status and body. An HTTP failure, empty secret, or invalid header does
 not produce a successful response. Avoid including keys or error bodies in diagnostics.
-Return the original successful JSON response with its provider fields. Report
-structured schema decoding as a later operation; this slice does not assign a rent
+Return the original successful JSON response with its provider fields. Count usable and partial listings separately on stderr. This slice does not assign a rent
 period, lease denominator, fees, or license to the observed records.
 
 Provider contract

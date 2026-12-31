@@ -22,7 +22,20 @@ Address-only searches follow the provider's exact query and send only the addres
 
 The `fetch` and `id-fetch` forms read `RENTCAST_API_KEY` from the local environment. Each invocation starts one HTTPS GET. ICU is responsible for redirects and TLS and strips the declared credential header on cross-origin redirects. The credential travels in `X-Api-Key` and stays out of rendered URLs, normal stdout and error diagnostics. The installed client's support for RentCast's live transport/authentication remains unverified.
 
-`rentcast fixture search FILE` and `rentcast fixture detail FILE` exercise the same JSON validation and byte-preserving output as successful fetches. It checks that search yields an array of objects and detail yields a single object. Original provider values remain intact on stdout. Schema normalization and publication policy belong to a later step.
+`rentcast fixture search FILE` and `rentcast fixture detail [LISTING-ID] FILE`
+use the successful HTTP response decoder without a network request. The
+optional ID reproduces the identity check applied to every live detail lookup.
+The decoder checks each search member before writing the original body.
+An error object, invalid identity, malformed price or invalid member rejects
+the entire response with exit 6 and empty stdout.
+
+A usable listing has a valid ID and positive numeric asking price. A null
+price or an omitted price with a nonempty formatted address yields a partial
+listing. For example, the synthetic `tests/partial-detail.json` preserves a
+UTF-8 address and an explicit null price. Counts on stderr distinguish
+partial and usable listings. Successful stdout preserves the original bytes,
+including fields outside this classification. These counts imply no fees,
+lease period, occupancy basis or publication rights.
 
 ## November 29, 2026 acceptance
 
