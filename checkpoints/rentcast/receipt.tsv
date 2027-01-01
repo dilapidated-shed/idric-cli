@@ -1,0 +1,10 @@
+stage	status	evidence
+source_baseline	INSPECTED	dilapidated-shed/idric-cli base 8b6aec4ba89d2ca74bf72ed758fb5667e8453091; preceding exact Jobicy acceptance 9c7c676618bb007845d8e54264256fda8c70a04e
+source	BUILT	RentCast.idric SHA256 c0d0ddb406e8a19fa584847024204cbb0af163419329f3645d0945800bbebdc4; RentCast/Query.idric SHA256 e4421f0190756ceb3825c808eaa0b0576edc84aa908a3db98690ab9e13c3ac9f; rentcast.ipkg SHA256 5281ad3f868adee4d59988514d868f8b5cfec3e22856afd60d1b6a2e97169a6a
+observed_on	RECORDED	2026-11-29; America/Detroit
+compiler	PASS	Idriç source 2bce7677f513d711875e978bd6f5ad28b9e54d58; matching contrib; x86_64 Linux; Chez compiler launcher --build rentcast.ipkg; exit 0
+transport_source	LINKED	Idric-Net 2f6ea92c25c9b5a7286d1ca226fa3d1e12fe303e; ICU 468355b780d17f9b0838c8ac975962596811c484; existing libicu_transport.so SHA256 fdc04ff9eea04eff54b2b5cd0ae7145a066ee55eccaa6462b0ed206a82fadabc
+tests	PASS	Grease on /tmp; thirty executable checks, exit 0; runtime 0.37.0 revision 5651cf97a1b5042f24f14112a7ade9a1518eb0bc; wrapper SHA256 37088097c36a2f82cf45aaea9392e4a4cf16155fecb9da87d08a9c7fb4d92e4a; ASan leak diagnostic disabled for restricted host; suite SHA256 40e685556400ab649d586dd97fcca4fe878691fcef6482fa079c61c692521da0
+byte_replay	PASS	Two independent cmp calls verified complete original search and detail fixture bytes
+live_provider	BLOCKED	No authorized RentCast API key and usage allowance were provided; zero remote requests issued
+integration	NOT_RUN	No credentialed loopback test, package installation or physical device test in this run
